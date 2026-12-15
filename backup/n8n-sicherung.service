@@ -1,0 +1,10 @@
+# Nächtliche Sicherung von n8n nach /opt/n8n/sicherung (sichern.sh hält n8n dafür einige Sekunden an).
+# Abgeholt wird das Archiv von einem zweiten Rechner per SSH über abholen.sh.
+[Unit]
+Description=n8n nach /opt/n8n/sicherung sichern
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/n8n/sichern.sh

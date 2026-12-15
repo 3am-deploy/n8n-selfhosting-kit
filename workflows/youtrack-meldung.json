@@ -1,0 +1,139 @@
+{
+  "name": "YouTrack-Meldung",
+  "nodes": [
+    {
+      "id": "ef0ef5bd-2d8e-40b5-a1f5-b20ac18fb567",
+      "name": "Aufruf",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "3bffbadb-b9ec-4b60-bd4e-3c506500e95c",
+      "name": "Suche",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "url": "https://YOUR-INSTANCE.youtrack.cloud/api/issues",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ 'project: YOUR-PROJECT-SHORTNAME YOUR-FIELD-KEY: {' + $json.schluessel + '} #Unresolved' }}"
+            },
+            {
+              "name": "fields",
+              "value": "id,idReadable,customFields(name,value(name))"
+            },
+            {
+              "name": "$top",
+              "value": "5"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "1343e08e-cad9-4b05-858b-8bf72de10b63",
+      "name": "Entscheiden",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Je Anfrage aus „Aufruf“ die nötigen Aufrufe an YouTrack. Ein Punkt je Schlüssel: „melden“ legt nur an, wenn kein\n// offener Punkt diesen Schlüssel trägt; „schliessen“ kommentiert den offenen Punkt und schließt ihn nur, solange er\n// ohne Halter bei der zuständigen Person wartet. Hat eine Session ihn übernommen, bleibt es beim Kommentar.\n// Optional: `prioritaet` „hoch“ setzt Priority Major beim Anlegen. Steht schon ein offener Punkt da und\n// bringt „melden“ einen `nachtrag` mit, kommt der als Kommentar dazu, `titel` ersetzt den Titel, und „hoch“ hebt eine\n// niedrigere Priorität an.\nconst WERK = 'YOUR-PROJECT-ID'; // interne YouTrack-Projekt-ID, nicht das Kürzel\nconst HOCH = ['Major', 'Critical', 'Show-stopper'];\nconst feld = (punkt, name) => {\n  const f = (punkt.customFields ?? []).find((c) => c.name === name);\n  return f?.value?.name ?? f?.value ?? null;\n};\nconst prioritaet = { $type: 'SingleEnumIssueCustomField', name: 'Priority', value: { name: 'Major' } };\n// Datumsfelder liegen in YouTrack auf 12:00 UTC ihres Tages.\nconst heute = Date.UTC($now.year, $now.month - 1, $now.day, 12);\nconst anfragen = $('Aufruf').all();\nconst aufrufe = [];\n$input.all().forEach((suche, i) => {\n  const a = anfragen[i].json;\n  if (!['melden', 'schliessen'].includes(a.aktion) || !a.schluessel) {\n    throw new Error(`Anfrage braucht aktion melden oder schliessen und schluessel: ${JSON.stringify(a)}`);\n  }\n  if (a.prioritaet !== undefined && a.prioritaet !== 'hoch') {\n    throw new Error(`prioritaet kennt nur „hoch“: ${JSON.stringify(a)}`);\n  }\n  const offen = (suche.json.body ?? [])[0];\n  if (a.aktion === 'melden' && !offen) {\n    // Die Zeile „Erledigt, wenn …“ aus dem Text wird das Abnahmekriterium (Feld YOUR-FIELD-CRITERION).\n    const kriterium = (a.text ?? '').split('\\n').find((z) => z.startsWith('Erledigt, wenn'))?.trim();\n    aufrufe.push({ methode: 'POST', pfad: '/api/issues?fields=idReadable', rumpf: {\n      project: { id: WERK }, summary: a.titel, description: a.text,\n      customFields: [\n        { name: 'YOUR-FIELD-KIND', $type: 'SingleEnumIssueCustomField', value: { name: 'Schritt' } },\n        { name: 'YOUR-FIELD-STATE', $type: 'StateIssueCustomField', value: { name: 'Wartet auf Person' } },\n        { name: 'Assignee', $type: 'SingleUserIssueCustomField', value: { login: 'YOUR-LOGIN' } },\n        { name: 'YOUR-FIELD-RESPONSIBLE', $type: 'SingleUserIssueCustomField', value: { login: 'YOUR-LOGIN' } },\n        { name: 'Due Date', $type: 'DateIssueCustomField', value: heute },\n        { name: 'YOUR-FIELD-RUNTIME', $type: 'SimpleIssueCustomField', value: 'YOUR-VALUE' },\n        { name: 'YOUR-FIELD-KEY', $type: 'SimpleIssueCustomField', value: a.schluessel },\n        ...(kriterium ? [{ name: 'YOUR-FIELD-CRITERION', $type: 'TextIssueCustomField', value: { text: kriterium } }] : []),\n        ...(a.prioritaet === 'hoch' ? [prioritaet] : []),\n      ] } });\n  } else if (a.aktion === 'melden' && a.nachtrag) {\n    aufrufe.push({ methode: 'POST', pfad: `/api/issues/${offen.id}/comments?fields=id`, rumpf: { text: a.nachtrag } });\n    const anheben = a.prioritaet === 'hoch' && !HOCH.includes(feld(offen, 'Priority'));\n    if (a.titel || anheben) {\n      aufrufe.push({ methode: 'POST', pfad: `/api/issues/${offen.id}?fields=idReadable`, rumpf: {\n        ...(a.titel ? { summary: a.titel } : {}), ...(anheben ? { customFields: [prioritaet] } : {}) } });\n    }\n  } else if (a.aktion === 'schliessen' && offen) {\n    aufrufe.push({ methode: 'POST', pfad: `/api/issues/${offen.id}/comments?fields=id`, rumpf: { text: a.text } });\n    if (feld(offen, 'YOUR-FIELD-STATE') === 'Wartet auf Person' && !feld(offen, 'YOUR-FIELD-HOLDER')) {\n      aufrufe.push({ methode: 'POST', pfad: `/api/issues/${offen.id}?fields=idReadable`, rumpf: { customFields: [\n        { name: 'YOUR-FIELD-STATE', $type: 'StateIssueCustomField', value: { name: 'Erledigt' } },\n        { name: 'YOUR-FIELD-RESULT', $type: 'TextIssueCustomField', value: { text: a.ergebnis } },\n      ] } });\n    }\n  }\n});\nreturn aufrufe.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "90d4cc23-85c2-40c8-a1b0-844f780bf4a6",
+      "name": "Ausführen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "method": "={{ $json.methode }}",
+        "url": "=https://YOUR-INSTANCE.youtrack.cloud{{ $json.pfad }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.rumpf) }}",
+        "options": {
+          "timeout": 20000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 0
+            }
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Aufruf": {
+      "main": [
+        [
+          {
+            "node": "Suche",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Suche": {
+      "main": [
+        [
+          {
+            "node": "Entscheiden",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Entscheiden": {
+      "main": [
+        [
+          {
+            "node": "Ausführen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

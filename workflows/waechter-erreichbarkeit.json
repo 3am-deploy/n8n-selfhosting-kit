@@ -1,0 +1,182 @@
+{
+  "name": "Wächter Erreichbarkeit",
+  "nodes": [
+    {
+      "id": "28b2e5c9-b6a0-4223-9359-10f7814ca6e5",
+      "name": "Alle 15 Minuten",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "e08c3baa-b9c5-4792-af7b-a8338a83a978",
+      "name": "Ziele",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Erreichbar heißt: eine HTTP-Antwort unter 500 binnen 10 Sekunden, ohne Weiterleitungen zu folgen\n// (ein Dienst hinter Anmeldung antwortet etwa mit 302 oder 401).\nreturn [\n  { id: 'dokumente', name: 'Dokumentenarchiv', url: 'https://dokumente.example.com/' },\n  { id: 'wiki', name: 'Wiki', url: 'https://wiki.example.com/' },\n].map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "5b93cd93-de3d-48a1-b08f-65b337403dd4",
+      "name": "Abruf",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "3e7752d1-1c26-48ae-83a7-772c0f9ca462",
+      "name": "Bewerten",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Zählt Fehlschläge je Ziel in den statischen Daten des Workflows. Gemeldet wird nach zwei in Folge, geschlossen beim\n// ersten Erfolg danach. „gemeldet“ setzt erst „Merken“, nachdem YouTrack-Meldung ohne Fehler lief; scheitert sie,\n// versucht es der nächste Lauf wieder.\nconst s = $getWorkflowStaticData('global');\ns.fehler ??= {};\ns.gemeldet ??= {};\nconst ziele = $('Ziele').all();\nconst zeit = $now.toFormat('dd.MM.yyyy HH:mm');\nconst aufrufe = [];\n$input.all().forEach((antwort, i) => {\n  const { id, name, url } = ziele[i].json;\n  const status = antwort.json.statusCode;\n  const fehler = antwort.json.error;\n  const erreichbar = !fehler && typeof status === 'number' && status < 500;\n  const befund = fehler ? String(fehler.message ?? fehler.description ?? JSON.stringify(fehler)).slice(0, 300) : `HTTP ${status}`;\n  const schluessel = `waechter/${id}`;\n  if (erreichbar) {\n    const vorher = s.fehler[id] ?? 0;\n    s.fehler[id] = 0;\n    // Nach zwei Fehlschlägen auch ohne „gemeldet“: Der Punkt kann angelegt sein, obwohl „Merken“ nicht lief.\n    if (s.gemeldet[id] || vorher >= 2) {\n      aufrufe.push({ id, aktion: 'schliessen', schluessel,\n        text: `${name} ist wieder erreichbar (${zeit}, ${befund}). n8n schließt den Punkt.`,\n        ergebnis: `${name} ist seit ${zeit} wieder erreichbar, n8n hat den Punkt geschlossen.` });\n    }\n  } else {\n    s.fehler[id] = (s.fehler[id] ?? 0) + 1;\n    if (s.fehler[id] >= 2 && !s.gemeldet[id]) {\n      aufrufe.push({ id, aktion: 'melden', schluessel, titel: `${name} nicht erreichbar`,\n        text: `n8n erreicht ${url} seit zwei Prüfungen im Abstand von 15 Minuten nicht, ` +\n          `zuletzt um ${zeit}: ${befund}.\\n\\nErreichbar heißt: eine HTTP-Antwort unter 500 binnen 10 Sekunden. ` +\n          'Gemeldet vom Workflow „Wächter Erreichbarkeit“, Anleitung: https://3amdeploy.de/n8n-waechter-dienste-ueberwachen/. ' +\n          'Antwortet der Dienst wieder, schließt n8n den Punkt selbst. Wird er vorher von Hand geschlossen, ' +\n          'kommt bis zur Rückkehr des Dienstes keine neue Meldung.\\n\\n' +\n          `Erledigt, wenn ${name} wieder antwortet.` });\n    }\n  }\n});\nreturn aufrufe.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "e4810079-040f-40f9-ab57-939453f8ff8c",
+      "name": "YouTrack-Meldung",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        0
+      ],
+      "alwaysOutputData": true,
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR-SUBWORKFLOW-ID"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {}
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "22d57a52-f4ec-4542-86c0-9318efae5d0f",
+      "name": "Merken",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Läuft nur, wenn YouTrack-Meldung ohne Fehler endete: Was gemeldet ist, bleibt bis zur Rückkehr gemeldet.\nconst s = $getWorkflowStaticData('global');\nfor (const { json: a } of $('Bewerten').all()) s.gemeldet[a.id] = a.aktion === 'melden';\nreturn [];"
+      }
+    }
+  ],
+  "connections": {
+    "Alle 15 Minuten": {
+      "main": [
+        [
+          {
+            "node": "Ziele",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ziele": {
+      "main": [
+        [
+          {
+            "node": "Abruf",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Abruf": {
+      "main": [
+        [
+          {
+            "node": "Bewerten",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bewerten": {
+      "main": [
+        [
+          {
+            "node": "YouTrack-Meldung",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "YouTrack-Meldung": {
+      "main": [
+        [
+          {
+            "node": "Merken",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all"
+  }
+}

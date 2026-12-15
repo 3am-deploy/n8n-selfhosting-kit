@@ -1,0 +1,144 @@
+{
+  "name": "Wächter Lebenszeichen",
+  "nodes": [
+    {
+      "id": "b1ee0ec4-170b-46c8-b625-8b3016061fd1",
+      "name": "Lebenszeichen",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lebenszeichen",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "cca5e31b-d147-472f-8607-2e17eecbfd59",
+      "name": "Stündlich",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1,
+              "triggerAtMinute": 37
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d6a94283-ef90-455e-b935-323038fe782e",
+      "name": "Auswerten",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Ein Knoten für beide Auslöser, damit die Liste der Sender nur hier steht.\n// Webhook: {name, ergebnis: \"ok\" oder \"fehler\", text}. Ein Fehler meldet, das nächste „ok“ schließt.\n// Stündlich: Sender mit Abstand, deren letztes Lebenszeichen länger her ist, melden „ohne Lebenszeichen“.\n// Aufgaben nach dem Muster meta-ig-<konto> laufen unregelmäßig und melden nur Fehler (Beispiel, anpassen oder streichen).\nconst SENDER = { 'n8n-sicherung': 26, 'dokumente-sicherung': 26, 'wiki-sicherung': 26 };    // Stunden bis „ohne Lebenszeichen“\nconst IG = /^meta-ig-[a-z0-9]+$/;\nconst s = $getWorkflowStaticData('global');\ns.zuletzt ??= {};\ns.seit ??= {};\ns.gemeldet ??= {};\nconst zeit = $now.toFormat('dd.MM.yyyy HH:mm');\nconst HINWEIS = '\\n\\nGemeldet vom Workflow „Wächter Lebenszeichen“, Anleitung: https://3amdeploy.de/n8n-waechter-dienste-ueberwachen/. ' +\n  'Das nächste gute Lebenszeichen schließt den Punkt. Wird er vorher von Hand geschlossen, ' +\n  'kommt bis dahin keine neue Meldung.';\nconst aufrufe = [];\nconst melden = (name, titel, text, erledigt) => {\n  if (!s.gemeldet[name]) {\n    aufrufe.push({ id: name, aktion: 'melden', schluessel: `lebenszeichen/${name}`, titel,\n      text: text + HINWEIS + `\\n\\nErledigt, wenn ${erledigt}.` });\n  }\n};\nif ($('Lebenszeichen').isExecuted) {\n  const { name, ergebnis, text = '' } = $input.first().json.body ?? {};\n  if (typeof name !== 'string' || !(name in SENDER || IG.test(name))) throw new Error(`Unbekannter Sender: ${name}`);\n  if (ergebnis !== 'ok' && ergebnis !== 'fehler') throw new Error(`ergebnis muss ok oder fehler sein, nicht ${ergebnis}`);\n  const meldung = String(text).slice(0, 1000);\n  s.zuletzt[name] = $now.toISO();\n  if (ergebnis === 'fehler') {\n    melden(name, `${name} meldet einen Fehler`, `Der Lauf ${name} meldete um ${zeit} einen Fehler: ${meldung}`,\n      `${name} wieder ein gutes Lebenszeichen schickt`);\n  } else {\n    // Jedes gute Lebenszeichen sucht einen offenen Punkt, auch wenn „gemeldet“ nach einem Fehler in YouTrack fehlt.\n    aufrufe.push({ id: name, aktion: 'schliessen', schluessel: `lebenszeichen/${name}`,\n      text: `Gutes Lebenszeichen von ${name} um ${zeit}: ${meldung}. n8n schließt den Punkt.`,\n      ergebnis: `${name} lief um ${zeit} wieder ohne Fehler, n8n hat den Punkt geschlossen.` });\n  }\n} else {\n  for (const [name, stunden] of Object.entries(SENDER)) {\n    s.seit[name] ??= $now.toISO();\n    const zuletzt = DateTime.fromISO(s.zuletzt[name] ?? s.seit[name]);\n    if ($now.diff(zuletzt, 'hours').hours > stunden) {\n      melden(name, `${name} ohne Lebenszeichen`,\n        `Von ${name} kam seit ${zuletzt.toFormat('dd.MM.yyyy HH:mm')} kein Lebenszeichen, erwartet wird eines ` +\n        `spätestens alle ${stunden} Stunden (Prüfung um ${zeit}).`, `${name} wieder ein gutes Lebenszeichen schickt`);\n    }\n  }\n}\nreturn aufrufe.map((json) => ({ json }));"
+      }
+    },
+    {
+      "id": "df10e4ac-a97c-47e8-825f-6e8a8e463c5f",
+      "name": "YouTrack-Meldung",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        440,
+        100
+      ],
+      "alwaysOutputData": true,
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR-SUBWORKFLOW-ID"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {}
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "8b23c805-5278-40f5-b40b-258e61f34efb",
+      "name": "Merken",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Läuft nur, wenn YouTrack-Meldung ohne Fehler endete.\nconst s = $getWorkflowStaticData('global');\nfor (const { json: a } of $('Auswerten').all()) s.gemeldet[a.id] = a.aktion === 'melden';\nreturn [];"
+      }
+    }
+  ],
+  "connections": {
+    "Lebenszeichen": {
+      "main": [
+        [
+          {
+            "node": "Auswerten",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stündlich": {
+      "main": [
+        [
+          {
+            "node": "Auswerten",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Auswerten": {
+      "main": [
+        [
+          {
+            "node": "YouTrack-Meldung",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "YouTrack-Meldung": {
+      "main": [
+        [
+          {
+            "node": "Merken",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
